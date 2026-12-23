@@ -1195,6 +1195,7 @@ td,td *{font-size:13px!important;font-family:'Inter',sans-serif!important}
               <label style="display:flex;align-items:center;gap:8px;padding:7px 8px;border-radius:6px;cursor:pointer;font-size:12.5px"><input type="checkbox" class="permit-status-cb" value="missing" onchange="renderPermits()">&#128196; Doc Missing</label>
               <label style="display:flex;align-items:center;gap:8px;padding:7px 8px;border-radius:6px;cursor:pointer;font-size:12.5px"><input type="checkbox" class="permit-status-cb" value="waiting" onchange="renderPermits()">&#9203; Waiting Approval</label>
               <label style="display:flex;align-items:center;gap:8px;padding:7px 8px;border-radius:6px;cursor:pointer;font-size:12.5px"><input type="checkbox" class="permit-status-cb" value="approved" onchange="renderPermits()">&#10003; Approved — Upload</label>
+              <label style="display:flex;align-items:center;gap:8px;padding:7px 8px;border-radius:6px;cursor:pointer;font-size:12.5px"><input type="checkbox" class="permit-status-cb" value="onhold" onchange="renderPermits()">&#9208; On Hold</label>
               <div style="border-top:1px solid #eee;margin-top:6px;padding-top:8px;display:flex;justify-content:space-between;gap:8px">
                 <button type="button" onclick="clearPermitStatusFilter()" style="background:none;border:none;color:var(--t2);font-size:11.5px;font-weight:600;cursor:pointer">Clear all</button>
                 <button type="button" onclick="togglePermitStatusPopover()" style="background:var(--ac);color:#fff;border:none;border-radius:6px;padding:5px 12px;font-size:11.5px;font-weight:600;cursor:pointer">Done</button>
@@ -3894,6 +3895,7 @@ function updateBadges(){
   // Permits
   var expiring=PERMITS.filter(function(p){
     if(!p.expiryDate)return false;
+    if(_permHeld(p.vehicle,p.permitType))return false;
     var exp=new Date(p.expiryDate);exp.setHours(0,0,0,0);
     return exp<=warn_dt;
   }).length;
@@ -4317,7 +4319,8 @@ function runHealthCheck(horse,trailer,driver){
       var records=PERMITS.filter(function(p){return(p.vehicle||'').toUpperCase()===plate.toUpperCase()&&p.permitType===pt;});
       var latest=records.sort(function(a,b){return new Date(b.paymentDate||0)-new Date(a.paymentDate||0);})[0];
       var icon,badge,status;
-      if(!latest){icon='🔴';badge='sRD';status='Not Recorded';vBlocked=true;}
+      if(_permHeld(plate,pt)){icon='⏸';badge='sGY';status='On Hold';}
+      else if(!latest){icon='🔴';badge='sRD';status='Not Recorded';vBlocked=true;}
       else{var exp=new Date(latest.expiryDate||'');exp.setHours(0,0,0,0);
         if(exp<today_dt){icon='🔴';badge='sRD';status='Expired '+fmtDate(latest.expiryDate);vBlocked=true;}
         else if(exp<=warn_dt){icon='🟡';badge='sAM';status='Expiring '+fmtDate(latest.expiryDate);warnings.push(pt+' ('+label+') expiring soon');}
@@ -4360,7 +4363,8 @@ function runHealthCheckInto(horse, trailer, driver, panelId, gateMsgId, saveBtnI
       var records=PERMITS.filter(function(p){return(p.vehicle||'').toUpperCase()===plate.toUpperCase()&&p.permitType===pt;});
       var latest=records.sort(function(a,b){return new Date(b.paymentDate||0)-new Date(a.paymentDate||0);})[0];
       var icon,badge,status;
-      if(!latest){icon='🔴';badge='sRD';status='Not Recorded';vBlocked=true;}
+      if(_permHeld(plate,pt)){icon='⏸';badge='sGY';status='On Hold';}
+      else if(!latest){icon='🔴';badge='sRD';status='Not Recorded';vBlocked=true;}
       else{var exp=new Date(latest.expiryDate||'');exp.setHours(0,0,0,0);
         if(exp<today_dt){icon='🔴';badge='sRD';status='Expired '+fmtDate(latest.expiryDate);vBlocked=true;}
         else if(exp<=warn_dt){icon='🟡';badge='sAM';status='Expiring '+fmtDate(latest.expiryDate);warnings.push(pt+' ('+label+') expiring soon');}
@@ -5276,6 +5280,57 @@ var DED_DATE_FIELDS = ['date'];
 
 
 // ═══════════════════════════════════════════════════════════════════
+// ── PERMIT HOLDS ── held permits are neither expired nor blocking ──
+function _permHoldMap(){
+  try{
+    var parts=[], k0=SETTINGS.permitHolds;
+    if(k0===undefined||k0===null||k0==='') return {};
+    if(typeof k0==='object') return k0;
+    parts.push(String(k0));
+    for(var i=2;SETTINGS['permitHolds_'+i]!==undefined&&SETTINGS['permitHolds_'+i]!=='';i++) parts.push(String(SETTINGS['permitHolds_'+i]));
+    return JSON.parse(parts.join(''))||{};
+  }catch(e){ return {}; }
+}
+// Copies every permitHolds* key (the hold data is split in chunks because a
+// single Google Sheets cell holds at most 50,000 characters).
+function _permCopyHoldKeys(rec){
+  Object.keys(SETTINGS).forEach(function(k){ if(k==='permitHolds'||k.indexOf('permitHolds_')===0) rec[k]=SETTINGS[k]; });
+  return rec;
+}
+function _permHeld(plate,type){
+  if(!plate||!type) return null;
+  return _permHoldMap()[String(plate).toUpperCase()+'|'+type] || null;
+}
+function _permHoldUser(){ return (CURRENT_USER&&(CURRENT_USER.name||CURRENT_USER.username||CURRENT_USER.email))||''; }
+async function _permSaveHolds(map){
+  Object.keys(SETTINGS).forEach(function(k){ if(k==='permitHolds'||k.indexOf('permitHolds_')===0) delete SETTINGS[k]; });
+  var str=JSON.stringify(map), size=30000, n=0;
+  if(!str||str==='{}'){ SETTINGS.permitHolds=''; }
+  else for(var i=0;i<str.length;i+=size){ n++; SETTINGS[n===1?'permitHolds':'permitHolds_'+n]=str.substr(i,size); }
+  var r=await callAPI('saveSettings',{record:SETTINGS});
+  if(r&&r.error) throw new Error(r.error);
+}
+function _permAutoRelease(plate,type){
+  var m=_permHoldMap(), k=String(plate||'').toUpperCase()+'|'+type;
+  if(!m[k]) return;
+  delete m[k]; _permSaveHolds(m).catch(function(e){ toast('Hold release NOT saved: '+e.message,'er'); }); try{toast('Hold on '+plate+' '+type+' released (new permit recorded)','ok');}catch(e){}
+}
+async function holdPermit(plate,type){
+  if(!isTripAdmin()){ toast('Only an admin can put a permit on hold','er'); return; }
+  var reason=prompt('Put '+plate+' — '+type+' ON HOLD.\nReason (optional):','');
+  if(reason===null) return;
+  var m=_permHoldMap();
+  m[plate.toUpperCase()+'|'+type]={date:new Date().toISOString().slice(0,10),by:_permHoldUser(),reason:reason};
+  try{ await _permSaveHolds(m); }catch(e){ toast('Hold NOT saved: '+e.message,'er'); return; } toast(plate+' '+type+' put on hold','ok');
+  if(typeof renderPermits==='function') renderPermits();
+}
+async function releasePermitHold(plate,type){
+  if(!isTripAdmin()){ toast('Only an admin can release a hold','er'); return; }
+  if(!confirm('Release hold on '+plate+' — '+type+'?')) return;
+  var m=_permHoldMap(); delete m[plate.toUpperCase()+'|'+type];
+  try{ await _permSaveHolds(m); }catch(e){ toast('Release NOT saved: '+e.message,'er'); return; } toast('Hold released','ok');
+  if(typeof renderPermits==='function') renderPermits();
+}
 // ── PERMITS ──
 var PERMIT_DURATIONS={'Insurance':12,'LATRA':12,'C28':12,'Calibration':12,'ZABS':6,'COMESA Horse':6,'COMESA Trailer':6,'Carbon Tax':3,'Permit Horse':3,'Permit Trailer':3};
 var PERMIT_APPLIES={'Insurance':'Horse/Trailer','LATRA':'Horse/Trailer','C28':'Trailer only','Calibration':'Trailer only'};
@@ -5340,6 +5395,7 @@ function _permitCellInfo(vehiclePlate, permitTypeName) {
     return (p.vehicle||'').toUpperCase() === vehiclePlate.toUpperCase() && p.permitType === permitTypeName;
   });
   var latest = records.sort(function(a,b){ return new Date(b.paymentDate||0)-new Date(a.paymentDate||0); })[0];
+  if (_permHeld(vehiclePlate, permitTypeName)) return {html:'<span style="color:#6b7280;font-weight:700;font-size:10px">⏸ HOLD</span>', amount:0, status:'hold'};
   if (!latest || !latest.paymentDate) return {html:'<span style="color:#374151;font-weight:700;font-size:10px">Not Rec.</span>', amount:0, status:'notrec'};
   var exp = new Date(latest.expiryDate||''); exp.setHours(0,0,0,0);
   var today_dt = new Date(); today_dt.setHours(0,0,0,0);
@@ -5703,7 +5759,9 @@ window.renderPermits = function() {
     }) || null;
   }
 
-  function permitStatusInfo(permit, renewal) {
+  function permitStatusInfo(permit, renewal, hPlate, hType) {
+    var _h=_permHeld(hPlate,hType);
+    if(_h) return {class:'sGY', icon:'⏸', label:'On Hold', days:null, blocked:false, onHold:true};
     // Renewal in progress overrides permit status
     if (renewal) {
       if (renewal.status === 'PENDING')  return {class:'sAM', icon:'⏳', label:'Waiting for Approval', days:null, blocked:false, renewalPending:true};
@@ -5778,7 +5836,7 @@ window.renderPermits = function() {
       if (tfilt && type !== tfilt) return;
       var p       = getLatestPermit(plate, type);
       var renewal = getActiveRenewal(plate, type);
-      var info    = permitStatusInfo(p, renewal);
+      var info    = permitStatusInfo(p, renewal, plate, type);
       if (sfilt.length) {
         var matchesAnyStatus = sfilt.some(function(s){
           if (s === 'expired')     return info.label === 'Expired';
@@ -5788,6 +5846,7 @@ window.renderPermits = function() {
           if (s === 'missing')     return info.label === 'Doc Missing';
           if (s === 'waiting')     return !!info.renewalPending;
           if (s === 'approved')    return !!info.renewalApproved;
+          if (s === 'onhold')      return !!info.onHold;
           return false;
         });
         if (!matchesAnyStatus) return;
@@ -5947,7 +6006,7 @@ window.savePermit = async function() {
       if (idx >= 0) PERMITS[idx] = record;
       toast('Permit updated ✓', 'ok');
     } else {
-      var _epRes=await callAPI('addPermit', {record: record});if(_epRes&&_epRes.id)record.id=_epRes.id;PERMITS.push(record);
+      var _epRes=await callAPI('addPermit', {record: record});if(_epRes&&_epRes.id)record.id=_epRes.id;PERMITS.push(record);_permAutoRelease(record.vehicle,record.permitType);
       toast('Permit recorded ✓', 'ok');
     }
     closeModal('modal-permit');
@@ -7727,7 +7786,7 @@ async function savePermit(){
   if(!vehicle||!type||!date){toast('Fill required fields','er');return;}
   try{
     var record={id:editingId||uuid(),vehicle:vehicle,vehicleType:document.getElementById('pmt-vtype').value,permitType:type,appliesTo:document.getElementById('pmt-applies').value,paymentDate:date,expiryDate:document.getElementById('pmt-expiry').value,amountPaid:document.getElementById('pmt-amount').value||0,receiptNo:document.getElementById('pmt-receipt').value,documentUrl:document.getElementById('pmt-docurl').value.trim(),status:'ACTIVE',notes:document.getElementById('pmt-notes').value};
-    var _pRes=await callAPI('addPermit',{record:record});if(_pRes&&_pRes.id)record.id=_pRes.id;PERMITS.push(record);
+    var _pRes=await callAPI('addPermit',{record:record});if(_pRes&&_pRes.id)record.id=_pRes.id;PERMITS.push(record);_permAutoRelease(record.vehicle,record.permitType);
     toast('Permit recorded ✓','ok');closeModal('modal-permit');updateBadges();renderPermits();
   }catch(e){toast('Error: '+e.message,'er');}
 }
@@ -8030,7 +8089,7 @@ async function saveAllSettings(){
 
     var jobs = [];
     var jobLabels = [];
-    jobs.push(callAPI('saveSettings',{record:record}));     jobLabels.push('settings');
+    _permCopyHoldKeys(record); jobs.push(callAPI('saveSettings',{record:record}));     jobLabels.push('settings');
     routes.forEach(function(r){ delete r._isNew; });
     jobs.push(callAPI('saveRoutes',{records:routes})); jobLabels.push('routes');
     if(tfRecords.length){ jobs.push(callAPI('saveTruckFuelConfig',{records:tfRecords})); jobLabels.push('truckfuel'); }
@@ -8270,7 +8329,10 @@ function buildPermitRow(f, fIdx) {
     + '<td><span class="sb ' + f.info.class + '">' + f.info.icon + ' ' + f.info.label + '</span></td>'
     + '<td class="td-actions">'
     + renewBtn + ' '
-    + '<button class="actbtn v" onclick="openPermitHistory(\''+esc(f.vehicle)+'\',\''+esc(f.type)+'\')" style="font-size:11px">History('+historyCount+')</button>'
+    + '<button class="actbtn v" onclick="openPermitHistory(\''+esc(f.vehicle)+'\',\''+esc(f.type)+'\')" style="font-size:11px">History('+historyCount+')</button> '
+    + (f.info.onHold
+        ? (isTripAdmin() ? '<button class="actbtn e" style="font-size:11px;color:#166534;border-color:#166534" onclick="releasePermitHold(\''+esc(f.vehicle)+'\',\''+esc(f.type)+'\')">▶ Release</button>' : '')
+        : (isTripAdmin() ? '<button class="actbtn" style="font-size:11px" onclick="holdPermit(\''+esc(f.vehicle)+'\',\''+esc(f.type)+'\')">⏸ Hold</button>' : ''))
     + '</td>'
     + '</tr>';
 }
@@ -8394,7 +8456,9 @@ window.renderPermits = function() {
     }) || null;
   }
 
-  function permitStatusInfo(permit, renewal) {
+  function permitStatusInfo(permit, renewal, hPlate, hType) {
+    var _h=_permHeld(hPlate,hType);
+    if(_h) return {class:'sGY', icon:'⏸', label:'On Hold', days:null, blocked:false, onHold:true};
     // Renewal in progress overrides permit status
     if (renewal) {
       if (renewal.status === 'PENDING')  return {class:'sAM', icon:'⏳', label:'Waiting for Approval', days:null, blocked:false, renewalPending:true};
@@ -8469,7 +8533,7 @@ window.renderPermits = function() {
       if (tfilt && type !== tfilt) return;
       var p       = getLatestPermit(plate, type);
       var renewal = getActiveRenewal(plate, type);
-      var info    = permitStatusInfo(p, renewal);
+      var info    = permitStatusInfo(p, renewal, plate, type);
       if (sfilt.length) {
         var matchesAnyStatus = sfilt.some(function(s){
           if (s === 'expired')     return info.label === 'Expired';
@@ -8479,6 +8543,7 @@ window.renderPermits = function() {
           if (s === 'missing')     return info.label === 'Doc Missing';
           if (s === 'waiting')     return !!info.renewalPending;
           if (s === 'approved')    return !!info.renewalApproved;
+          if (s === 'onhold')      return !!info.onHold;
           return false;
         });
         if (!matchesAnyStatus) return;
@@ -8799,7 +8864,7 @@ async function savePermitUpload() {
 
     var _pRes = await callAPI('addPermit', {record: permitRecord});
     if (_pRes && _pRes.id) permitRecord.id = _pRes.id;
-    PERMITS.push(permitRecord);
+    PERMITS.push(permitRecord);_permAutoRelease(permitRecord.vehicle,permitRecord.permitType);
 
     // Mark renewal as COMPLETED
     if (renewalId) {
@@ -8891,7 +8956,8 @@ function openPermitHistory(vehicle, type) {
     records.forEach(function(p, idx) {
       var exp = new Date(p.expiryDate||''); exp.setHours(0,0,0,0);
       var sb;
-      if (idx === 0 && !pendingRenewals.length) {
+      if (idx === 0 && !pendingRenewals.length && _permHeld(p.vehicle,p.permitType)) sb = '<span class="sb sGY">⏸ On Hold</span>';
+      else if (idx === 0 && !pendingRenewals.length) {
         if (exp < today_dt) sb = '<span class="sb sRD">🔴 Expired</span>';
         else if (exp <= warn_dt) sb = '<span class="sb sAM">🟡 Expiring</span>';
         else if (!p.documentUrl) sb = '<span class="sb sAM">📄 No Doc</span>';
@@ -8939,13 +9005,14 @@ function openVehiclePermitOverview(plate) {
     var exp = latest ? new Date(latest.expiryDate||'') : null; if(exp)exp.setHours(0,0,0,0);
     var daysLeft = exp ? Math.ceil((exp-today_dt)/86400000) : null;
     var color, icon, label;
-    if (!latest) {color='#fee2e2';icon='🔴';label='Not Recorded';}
+    if (_permHeld(plate,type)) {color='#f3f4f6';icon='⏸';label='On Hold';}
+    else if (!latest) {color='#fee2e2';icon='🔴';label='Not Recorded';}
     else if (isNaN(daysLeft)) {color='#fef3c7';icon='⚠️';label='No Expiry Date';}
     else if (daysLeft < 0){color='#fee2e2';icon='🔴';label='Expired '+Math.abs(daysLeft)+' days ago';}
     else if (daysLeft <= alertDays){color='#fef3c7';icon='🟡';label='Expires in '+daysLeft+' days';}
     else if (!latest.documentUrl){color='#fef3c7';icon='📄';label='Doc missing — '+daysLeft+' days';}
     else {color='#dcfce7';icon='✅';label=daysLeft+' days remaining';}
-    html += '<div class="fleet-permit-item" style="background:'+color+';border-color:'+(color==='#dcfce7'?'#86efac':color==='#fef3c7'?'#fcd34d':'#fca5a5')+'">'
+    html += '<div class="fleet-permit-item" style="background:'+color+';border-color:'+(color==='#dcfce7'?'#86efac':color==='#fef3c7'?'#fcd34d':color==='#f3f4f6'?'#d1d5db':'#fca5a5')+'">'
       + '<div class="fleet-permit-label">'+esc(type)+'</div>'
       + '<div class="fleet-permit-status">'+icon+' '+label+'</div>'
       + '<div class="fleet-permit-date">'+(latest?('Paid: '+fmtDate(latest.paymentDate)):'—')+'</div>'
@@ -9186,7 +9253,7 @@ function openFleetPermitOverview() {
         var today_dt=new Date();today_dt.setHours(0,0,0,0);var alertDays=parseInt(SETTINGS.expiryAlertDays)||30;var warn_dt=new Date(today_dt);warn_dt.setDate(warn_dt.getDate()+alertDays);
         var isTrailer=(v.vehicleType||'').toLowerCase().includes('trailer');
         var types=isTrailer?['Insurance','LATRA','C28','Calibration']:['Insurance','LATRA'];
-        var hasIssue=types.some(function(type){var recs=PERMITS.filter(function(p){return(p.vehicle||'').toUpperCase()===plate.toUpperCase()&&p.permitType===type;}).sort(function(a,b){return new Date(b.paymentDate||0)-new Date(a.paymentDate||0);});var latest=recs[0];if(!latest)return true;var exp=new Date(latest.expiryDate||'');exp.setHours(0,0,0,0);return exp<=warn_dt||!latest.documentUrl;});
+        var hasIssue=types.some(function(type){if(_permHeld(plate,type))return false;var recs=PERMITS.filter(function(p){return(p.vehicle||'').toUpperCase()===plate.toUpperCase()&&p.permitType===type;}).sort(function(a,b){return new Date(b.paymentDate||0)-new Date(a.paymentDate||0);});var latest=recs[0];if(!latest)return true;var exp=new Date(latest.expiryDate||'');exp.setHours(0,0,0,0);return exp<=warn_dt||!latest.documentUrl;});
         return '<button onclick="closeModal(\'modal-fleet-overview\');openVehiclePermitOverview(\''+plate+'\')" style="background:'+(hasIssue?'#fef3c7':'#dcfce7')+';border:1.5px solid '+(hasIssue?'#fcd34d':'#86efac')+';border-radius:10px;padding:12px;cursor:pointer;text-align:center;font-family:\'Inter\',sans-serif">'
           +'<div style="font-size:13px;font-weight:700;color:var(--ac)">'+esc(plate)+'</div>'
           +'<div style="font-size:10px;color:var(--t2);margin-top:2px">'+esc(v.vehicleType||'')+'</div>'
@@ -9223,6 +9290,7 @@ function checkPermitAlerts() {
       if (seen[key]) return; seen[key] = true;
       var recs = PERMITS.filter(function(p){ return (p.vehicle||'').toUpperCase()===plate.toUpperCase()&&p.permitType===type; }).sort(function(a,b){return new Date(b.paymentDate||0)-new Date(a.paymentDate||0);});
       var latest = recs[0];
+      if (_permHeld(plate,type)) return;
       if (!latest) { missing.push(plate + ' — ' + type); return; }
       var exp = new Date(latest.expiryDate||''); exp.setHours(0,0,0,0);
       if (exp < today_dt) expired.push(plate + ' — ' + type);
@@ -16460,6 +16528,7 @@ function renderBudget() {
         if(renewal.status==='APPROVED') return {icon:circle('#3b82f6')+'<span style="'+lblStyle+';color:#1d4ed8">upload</span>',bg:'#eff6ff',tip:'Renewal Approved — Upload Doc'};
       }
 
+      if(_permHeld(vehicle,type)) return {icon:circle('#9ca3af')+'<span style="'+lblStyle+';color:#4b5563">hold</span>',bg:'#f3f4f6',tip:'On Hold'};
       // Look up permit in PERMITS sheet
       var records = PERMITS.filter(function(p){
         return (p.vehicle||'').toUpperCase()===vehicle.toUpperCase()
@@ -16566,6 +16635,7 @@ function renderBudget() {
     }
     function vehiclePermitStatus(vehicle, type) {
       if(!vehicle) return {icon:dash()+'<span style="'+lblStyle+';color:#d1d5db">n/a</span>',bg:'',tip:'N/A'};
+      if(_permHeld(vehicle,type)) return {icon:circle('#9ca3af')+'<span style="'+lblStyle+';color:#4b5563">hold</span>',bg:'#f3f4f6',tip:'On Hold'};
       var renewal = RENEWAL_REQS.find(function(r){
         return (r.vehicle||'').toUpperCase()===vehicle.toUpperCase()&&r.permitType===type&&(r.status==='PENDING'||r.status==='APPROVED');
       });
